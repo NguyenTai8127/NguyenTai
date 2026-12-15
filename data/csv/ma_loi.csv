@@ -1,8 +1,8 @@
 ma_loi,ten_loi,ma_tram_phat_sinh,muc_do,huong_xu_ly
-L-01,Phôi cắt sai chiều dài,T1,nhẹ,"phôi ngắn hủy, phôi dài cắt lại"
-L-02,"Bề mặt tiện xước, vết dao",T2,nhẹ,làm lại
-L-03,Sai đường kính,T2,nặng,"lớn hơn làm lại, nhỏ hơn hủy"
-L-04,Rãnh then lệch tâm,T3,nặng,hủy
-L-05,Độ cứng không đạt,T4,nhẹ,tôi lại một lần
-L-06,Nứt sau tôi,T4,nặng,hủy
-L-07,"Gỉ, va đập khi đóng gói",T5,nhẹ,"làm sạch, đóng gói lại"
+L-01,"Bột sai nhiệt độ, sai công thức",T1,nặng,hủy mẻ
+L-02,Viên bột sai khối lượng,T2,nhẹ,chia lại
+L-03,Tạo hình méo,T2,nhẹ,cuộn lại
+L-04,"Ủ quá thời gian, bánh xẹp",T3,nặng,hủy
+L-05,"Bánh cháy, sống ruột",T4,nặng,hủy
+L-06,Màu vỏ không đều,T4,nhẹ,bán hạ loại
+L-07,"Túi hở, in sai date",T5,nhẹ,đóng gói lại

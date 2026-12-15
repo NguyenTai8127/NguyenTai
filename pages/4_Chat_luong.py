@@ -60,7 +60,7 @@ else:
             Q.record_inspection,
             ma_lsx=ma_lsx,
             ma_tram=ma_tram,
-so_mau=int(so_mau),
+            so_mau=int(so_mau),
             so_dat=int(so_dat),
             ma_loi=ma_loi,
             so_luong_loi=int(so_loi),

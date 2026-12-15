@@ -2,7 +2,7 @@
 import pandas as pd
 
 from db.database import fetch_one, query_df, transaction
-from services.common import (due_in_work_minutes, now_str, to_dt,
+from services.common import (due_in_work_minutes, now_str, to_dt, to_str,
                              work_minutes_to_dt)
 
 # ---------- Vòng đời trạng thái lệnh (Bước 3, mục 4.1) ----------
@@ -24,10 +24,8 @@ RULES = {"FIFO": "Đến trước làm trước (ngày đặt)",
          "EDD": "Hạn giao sớm nhất trước",
          "SPT": "Thời gian gia công ngắn nhất trước"}
 
-
 def can_transition(cur, new):
     return new in TRANSITIONS.get(cur, set())
-
 
 def change_status(ma_lsx, new, ts=None, conn=None):
     """Đổi trạng thái lệnh, chặn chuyển trạng thái không hợp lệ, ghi lịch sử."""
@@ -62,8 +60,7 @@ def new_order_code(day, conn):
     n = conn.execute("SELECT COUNT(*) FROM lenh_san_xuat WHERE ma_lsx LIKE ?", (prefix + "%",)).fetchone()[0]
     return f"{prefix}{n + 1:02d}"
 
-
-def create_work_order(ma_dh, ts =None):
+def create_work_order(ma_dh, ts=None):
     """Tạo lệnh sản xuất từ một đơn hàng 'mới'. Trả về mã lệnh."""
     # TODO Buổi 3: viết hàm create_work_order theo danh mục hàm (Bước 5, mục 4).
     ts = ts or now_str()
@@ -94,16 +91,24 @@ def create_work_order(ma_dh, ts =None):
         )
         return ma_lsx
 
-
 def get_routing(ma_san_pham):
     return query_df("SELECT * FROM quy_trinh WHERE ma_san_pham = ? ORDER BY thu_tu", (ma_san_pham,))
 
-
+# HÀM 7: material_requirements
 def material_requirements(ma_lsx):
-    """Nhu cầu vật tư của lệnh = định mức x (1 + hao hụt) x số lượng; so với tồn kho."""
-    # TODO Buổi 3: viết hàm material_requirements theo danh mục hàm (Bước 5, mục 4).
-    raise NotImplementedError("TODO Buổi 3: material_requirements")
-
+    """Nhu cầu vật tư của lệnh = định mức × (1 + hao hụt) × số lượng; so với tồn kho."""
+    return query_df(
+        """SELECT b.ma_vat_tu, v.ten_vat_tu, b.don_vi,
+                  ROUND(b.dinh_muc * (1 + COALESCE(b.ty_le_hao_hut_pct, 0) / 100.0)
+                        * l.so_luong_ke_hoach, 3) AS can,
+                  (SELECT COALESCE(SUM(so_luong_con), 0)
+                   FROM lo_vat_tu x WHERE x.ma_vat_tu = b.ma_vat_tu) AS ton
+           FROM lenh_san_xuat l
+           JOIN bom b ON b.ma_san_pham = l.ma_san_pham
+           JOIN vat_tu v ON v.ma_vat_tu = b.ma_vat_tu
+           WHERE l.ma_lsx = ?""",
+        (ma_lsx,)
+    ).assign(thieu=lambda d: (d["can"] - d["ton"]).clip(lower=0).round(3))
 
 def schedule_orders(rule, start_day, orders=None):
     """Lập lịch flow shop 5 trạm, chuyển cả lô giữa các trạm.
@@ -178,7 +183,6 @@ def schedule_orders(rule, start_day, orders=None):
 
     return pd.DataFrame(plan), pd.DataFrame(summary)
 
-
 def compare_rules(start_day):
     """So sánh 3 quy tắc: makespan, tổng phút trễ, số lệnh trễ."""
     # TODO Buổi 3: viết hàm compare_rules theo danh mục hàm (Bước 5, mục 4).
@@ -195,10 +199,8 @@ def compare_rules(start_day):
         })
     return pd.DataFrame(rows)
 
-
 def save_schedule(plan):
     """Ghi thứ tự ưu tiên và thời gian kế hoạch vào lệnh, chuyển sang Đã lập lịch."""
-
     with transaction() as c:
         for ma_lsx, g in plan.groupby("ma_lsx"):
             c.execute(
@@ -211,34 +213,64 @@ def save_schedule(plan):
             )
             change_status(ma_lsx, DA_LAP_LICH, conn=c)
 
-
+# HÀM 8: eligible_workers (hàm phụ)
 def eligible_workers(ma_tram, ma_ca=None):
-    sql = """SELECT n.ma_nv, n.ho_ten, n.ma_ca, k.muc_thanh_thao FROM nhan_vien n
-             JOIN ky_nang k ON k.ma_nv = n.ma_nv WHERE k.ma_tram = ? AND n.vai_tro = 'công nhân'"""
+    """Công nhân có kỹ năng tại trạm, sắp theo mức thành thạo giảm dần."""
+    sql = """SELECT n.ma_nv, n.ho_ten, n.ma_ca, k.muc_thanh_thao
+             FROM nhan_vien n
+             JOIN ky_nang k ON k.ma_nv = n.ma_nv
+             WHERE k.ma_tram = ? AND n.vai_tro = 'công nhân'"""
     params = [ma_tram]
     if ma_ca:
         sql += " AND n.ma_ca = ?"
         params.append(ma_ca)
     return query_df(sql + " ORDER BY k.muc_thanh_thao DESC, n.ma_nv", tuple(params))
 
-
+# HÀM 9: assign_worker
 def assign_worker(ma_lsx, ma_tram, ma_nv, ma_ca, ngay):
     """Phân công công nhân cho một công đoạn; chặn người không có kỹ năng ở trạm đó."""
-    # TODO Buổi 3: viết hàm assign_worker theo danh mục hàm (Bước 5, mục 4).
-    raise NotImplementedError("TODO Buổi 3: assign_worker")
+    if fetch_one(
+        "SELECT 1 FROM ky_nang WHERE ma_nv = ? AND ma_tram = ?", (ma_nv, ma_tram)
+    ) is None:
+        raise ValueError(f"{ma_nv} chưa được đào tạo vận hành trạm {ma_tram}")
+    with transaction() as c:
+        c.execute(
+            "INSERT OR REPLACE INTO phan_cong (ma_lsx, ma_tram, ma_nv, ma_ca, ngay)"
+            " VALUES (?,?,?,?,?)",
+            (ma_lsx, ma_tram, ma_nv, ma_ca, ngay))
 
-
+# HÀM 10: auto_assign
 def auto_assign(ma_lsx, ma_ca, ngay):
     """Gán cho mỗi trạm công nhân thành thạo nhất trong ca."""
-    # TODO Buổi 3: viết hàm auto_assign theo danh mục hàm (Bước 5, mục 4).
-    raise NotImplementedError("TODO Buổi 3: auto_assign")
+    for s in query_df(
+        "SELECT ma_tram FROM tram ORDER BY thu_tu_tren_day_chuyen"
+    )["ma_tram"]:
+        w = eligible_workers(s, ma_ca)
+        if w.empty:
+            raise ValueError(f"Ca {ma_ca} không có công nhân cho trạm {s}")
+        assign_worker(ma_lsx, s, w.ma_nv.iloc[0], ma_ca, ngay)
 
-
+# HÀM 11: release_order
 def release_order(ma_lsx, ts=None):
     """Phát lệnh xuống trạm: đủ vật tư và đủ phân công 5 trạm mới được phát."""
-    # TODO Buổi 3: viết hàm release_order theo danh mục hàm (Bước 5, mục 4).
-    raise NotImplementedError("TODO Buổi 3: release_order")
-
+    short = material_requirements(ma_lsx)
+    short = short[short.thieu > 0]
+    if not short.empty:
+        raise ValueError(
+            "Thiếu vật tư: " +
+            ", ".join(f"{r.ma_vat_tu} thiếu {r.thieu:g}" for r in short.itertuples())
+        )
+    n = fetch_one(
+        """SELECT COUNT(*) n FROM tram t
+           WHERE NOT EXISTS (
+               SELECT 1 FROM phan_cong p
+               WHERE p.ma_lsx = ? AND p.ma_tram = t.ma_tram
+           )""",
+        (ma_lsx,)
+    )["n"]
+    if n:
+        raise ValueError(f"Còn {n} trạm chưa phân công công nhân")
+    change_status(ma_lsx, DA_PHAT_LENH, ts)
 
 def _work_minutes_to_dt(start_day, minutes):
     """Đổi từ số phút làm việc (từ 06:00 ngày start_day) sang datetime string."""
@@ -251,7 +283,6 @@ def _work_minutes_to_dt(start_day, minutes):
     dt = base + timedelta(days=days, minutes=rem)
     return dt.strftime("%Y-%m-%d %H:%M")
 
-
 def _due_in_work_minutes(start_day, ngay_giao):
     """Đổi ngày giao hàng sang số phút làm việc từ start_day."""
     from datetime import datetime
@@ -259,205 +290,3 @@ def _due_in_work_minutes(start_day, ngay_giao):
     due = datetime.strptime(str(ngay_giao), "%Y-%m-%d")
     days = (due - start).days
     return days * 900  # 900 phút/ngày
-
-# =========================================================
-# HÀM 7: material_requirements
-# =========================================================
-
-def material_requirements(ma_lsx):
-    """Tính nhu cầu vật tư và so sánh với tồn kho."""
-
-    return query_df(
-        """
-        SELECT
-            b.ma_vat_tu,
-            v.ten_vat_tu,
-            b.don_vi,
-            ROUND(
-                b.dinh_muc *
-                (1 + COALESCE(b.ty_le_hao_hut_pct, 0) / 100.0) *
-                l.so_luong_ke_hoach,
-                3
-            ) AS can,
-
-            (
-                SELECT COALESCE(SUM(so_luong_con), 0)
-                FROM lo_vat_tu x
-                WHERE x.ma_vat_tu = b.ma_vat_tu
-            ) AS ton
-
-        FROM lenh_san_xuat l
-        JOIN bom b ON b.ma_san_pham = l.ma_san_pham
-        JOIN vat_tu v ON v.ma_vat_tu = b.ma_vat_tu
-        WHERE l.ma_lsx = ?
-        """,
-        (ma_lsx,)
-    ).assign(
-        thieu=lambda d: (
-            d["can"] - d["ton"]
-        ).clip(lower=0).round(3)
-    )
-
-
-# =========================================================
-# HÀM 8: eligible_workers
-# =========================================================
-
-def eligible_workers(ma_tram, ma_ca=None):
-    """Lấy công nhân có kỹ năng tại trạm."""
-
-    sql = """
-        SELECT
-            n.ma_nv,
-            n.ho_ten,
-            n.ma_ca,
-            k.muc_thanh_thao
-        FROM nhan_vien n
-        JOIN ky_nang k ON k.ma_nv = n.ma_nv
-        WHERE k.ma_tram = ?
-          AND n.vai_tro = 'công nhân'
-    """
-
-    params = [ma_tram]
-
-    if ma_ca:
-        sql += " AND n.ma_ca = ?"
-        params.append(ma_ca)
-
-    sql += """
-        ORDER BY
-            k.muc_thanh_thao DESC,
-            n.ma_nv
-    """
-
-    return query_df(sql, tuple(params))
-
-
-# =========================================================
-# HÀM 9: assign_worker
-# =========================================================
-
-def assign_worker(ma_lsx, ma_tram, ma_nv, ma_ca, ngay):
-    """
-    Phân công công nhân cho một công đoạn.
-    Chặn người không có kỹ năng tại trạm đó.
-    """
-
-    worker = fetch_one(
-        """
-        SELECT 1
-        FROM ky_nang
-        WHERE ma_nv = ?
-          AND ma_tram = ?
-        """,
-        (ma_nv, ma_tram)
-    )
-
-    if worker is None:
-        raise ValueError(
-            f"{ma_nv} chưa được đào tạo vận hành trạm {ma_tram}"
-        )
-
-    with transaction() as c:
-        c.execute(
-            """
-            INSERT OR REPLACE INTO phan_cong
-            (ma_lsx, ma_tram, ma_nv, ma_ca, ngay)
-            VALUES (?, ?, ?, ?, ?)
-            """,
-            (ma_lsx, ma_tram, ma_nv, ma_ca, ngay)
-        )
-
-
-# =========================================================
-# HÀM 10: auto_assign
-# =========================================================
-
-def auto_assign(ma_lsx, ma_ca, ngay):
-    """Tự động gán công nhân thành thạo nhất cho từng trạm."""
-
-    stations = query_df(
-        """
-        SELECT ma_tram
-        FROM tram
-        ORDER BY thu_tu_tren_day_chuyen
-        """
-    )
-
-    if stations.empty:
-        raise ValueError("Chưa có trạm sản xuất")
-
-    for s in stations["ma_tram"]:
-
-        workers = eligible_workers(s, ma_ca)
-
-        if workers.empty:
-            raise ValueError(
-                f"Ca {ma_ca} không có công nhân cho trạm {s}"
-            )
-
-        ma_nv = workers["ma_nv"].iloc[0]
-
-        assign_worker(
-            ma_lsx,
-            s,
-            ma_nv,
-            ma_ca,
-            ngay
-        )
-
-
-# =========================================================
-# HÀM 11: release_order
-# =========================================================
-
-def release_order(ma_lsx, ts=None):
-    """
-    Phát lệnh xuống trạm.
-
-    Điều kiện:
-    1. Đủ vật tư.
-    2. Đã phân công công nhân cho tất cả trạm.
-    3. Lệnh đang ở trạng thái Đã lập lịch.
-    """
-
-    # Kiểm tra vật tư
-    short = material_requirements(ma_lsx)
-
-    short = short[short["thieu"] > 0]
-
-    if not short.empty:
-        raise ValueError(
-            "Thiếu vật tư: " +
-            ", ".join(
-                f"{r.ma_vat_tu} thiếu {r.thieu:g}"
-                for r in short.itertuples()
-            )
-        )
-
-    # Kiểm tra các trạm chưa được phân công
-    missing = fetch_one(
-        """
-        SELECT COUNT(*) AS n
-        FROM tram t
-        WHERE NOT EXISTS (
-            SELECT 1
-            FROM phan_cong p
-            WHERE p.ma_lsx = ?
-              AND p.ma_tram = t.ma_tram
-        )
-        """,
-        (ma_lsx,)
-    )
-
-    if missing["n"] > 0:
-        raise ValueError(
-            f"Còn {missing['n']} trạm chưa phân công công nhân"
-        )
-
-    # Phát lệnh
-    change_status(
-        ma_lsx,
-        DA_PHAT_LENH,
-        ts
-    )
